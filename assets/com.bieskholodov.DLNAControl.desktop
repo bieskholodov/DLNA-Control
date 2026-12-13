@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=DLNA Control
+Comment=Remote control for DLNA televisions
+Exec=dlna-control
+Icon=com.bieskholodov.DLNAControl
+Terminal=false
+Type=Application
+Categories=AudioVideo;Network;
+StartupNotify=true
