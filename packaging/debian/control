@@ -4,7 +4,7 @@ Section: net
 Priority: optional
 Architecture: all
 Maintainer: DLNA Control contributors
-Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0, pulseaudio-utils
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0, gir1.2-gtk-3.0, gir1.2-ayatanaappindicator3-0.1, pulseaudio-utils
 Description: GTK remote control for DLNA media renderers
  Discover UPnP/DLNA media renderers on the local network and send playback,
  pause, stop, URL and volume commands to compatible televisions.
