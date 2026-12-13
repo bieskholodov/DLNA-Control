@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""DLNA Control — GTK4 remote for UPnP/DLNA media renderers."""
+import concurrent.futures, socket, time, urllib.request, xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from urllib.parse import urljoin
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, GLib
+
+APP_ID = "com.bieskholodov.DLNAControl"
+AVT = "urn:schemas-upnp-org:service:AVTransport:1"
+RC = "urn:schemas-upnp-org:service:RenderingControl:1"
+SSDP = ('M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n'
+        'MAN: "ssdp:discover"\r\nMX: 2\r\n'
+        'ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n')
+NS = {"d": "urn:schemas-upnp-org:device-1-0"}
+
+@dataclass
+class Renderer:
+    name: str
+    location: str
+    control_av: str
+    control_rc: str
+    udn: str
+
+def fetch(url, data=None, headers=None, timeout=4):
+    req = urllib.request.Request(url, data=data, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        return response.read().decode("utf-8", "replace")
+
+def discover(timeout=3):
+    locations = set()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    sock.settimeout(.3)
+    try:
+        sock.sendto(SSDP.encode(), ("239.255.255.250", 1900))
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            try: raw, _ = sock.recvfrom(65507)
+            except socket.timeout: continue
+            for line in raw.decode("iso-8859-1", "replace").splitlines():
+                if line.lower().startswith("location:"):
+                    locations.add(line.split(":", 1)[1].strip())
+    finally: sock.close()
+    def parse(loc):
+        try:
+            root = ET.fromstring(fetch(loc, timeout=3))
+            dev = root.find(".//d:device", NS)
+            if dev is None or "MediaRenderer" not in dev.findtext("d:deviceType", "", NS): return None
+            base = root.findtext(".//d:URLBase", loc, NS)
+            av = rc = ""
+            for service in dev.findall(".//d:service", NS):
+                st = service.findtext("d:serviceType", "", NS)
+                ctrl = urljoin(base, service.findtext("d:controlURL", "", NS))
+                if AVT in st: av = ctrl
+                if RC in st: rc = ctrl
+            if not av: return None
+            return Renderer(dev.findtext("d:friendlyName", "DLNA TV", NS), loc, av, rc,
+                            dev.findtext("d:UDN", loc, NS))
+        except Exception: return None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        items = [r for r in pool.map(parse, locations) if r]
+    return sorted({r.udn: r for r in items}.values(), key=lambda r: r.name.casefold())
+
+def xml_escape(v):
+    return str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&apos;")
+
+def soap(renderer, service, action, args):
+    url = renderer.control_av if service == AVT else renderer.control_rc
+    payload = "".join("<%s>%s</%s>" % (k, xml_escape(v), k) for k, v in args.items())
+    body = ('<?xml version="1.0" encoding="utf-8"?>'
+            '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+            's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">'
+            '<s:Body><u:%s xmlns:u="%s">%s</u:%s></s:Body></s:Envelope>' %
+            (action, service, payload, action)).encode()
+    return fetch(url, body, {"Content-Type": 'text/xml; charset="utf-8"',
+                             "SOAPACTION": '"%s#%s"' % (service, action)}, timeout=5)
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID)
+        self.devices, self.selected = [], None
+        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+    def do_activate(self):
+        if getattr(self, "window", None):
+            self.window.present(); return
+        self.window = Gtk.ApplicationWindow(application=self, title="DLNA Control")
+        self.window.set_default_size(520, 420)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(18); box.set_margin_bottom(18); box.set_margin_start(18); box.set_margin_end(18)
+        self.window.set_child(box)
+        title = Gtk.Label(label="DLNA Control"); title.add_css_class("title-1"); title.set_halign(Gtk.Align.START); box.append(title)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8); box.append(row)
+        self.device_list = Gtk.DropDown.new_from_strings(["Нажми «Найти телевизоры»"])
+        self.device_list.set_hexpand(True); row.append(self.device_list)
+        scan = Gtk.Button(label="Найти телевизоры"); scan.connect("clicked", self.scan); row.append(scan)
+        self.status = Gtk.Label(label="Компьютер и телевизор должны быть в одной локальной сети.", xalign=0)
+        self.status.set_wrap(True); box.append(self.status)
+        sep = Gtk.Separator(); box.append(sep)
+        urlrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8); box.append(urlrow)
+        self.url = Gtk.Entry(); self.url.set_placeholder_text("Прямой URL видео (HTTP/HTTPS)"); self.url.set_hexpand(True); urlrow.append(self.url)
+        b = Gtk.Button(label="Открыть URL"); b.connect("clicked", self.play_url); urlrow.append(b)
+        grid = Gtk.Grid(column_spacing=8, row_spacing=8); grid.set_column_homogeneous(True); box.append(grid)
+        for i, (label, action) in enumerate([("⏮ Предыдущий", "Previous"), ("▶ Воспроизвести", "Play"), ("⏸ Пауза", "Pause"), ("⏹ Стоп", "Stop")]):
+            b = Gtk.Button(label=label); b.connect("clicked", self.transport, action); grid.attach(b, i % 2, i // 2, 1, 1)
+        vol = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8); box.append(vol)
+        vol.append(Gtk.Label(label="Громкость"))
+        for label, delta in [("−", -5), ("+", 5)]:
+            b = Gtk.Button(label=label); b.connect("clicked", self.volume, delta); vol.append(b)
+        self.feedback = Gtk.Label(label="Выбери телевизор и нажми поиск.", xalign=0); self.feedback.set_wrap(True); box.append(self.feedback)
+        self.window.present()
+    def scan(self, *_):
+        self.status.set_text("Поиск DLNA-устройств…")
+        self.pool.submit(self._scan_worker)
+    def _scan_worker(self):
+        try: devices = discover()
+        except Exception as e: devices = []; error = str(e)
+        else: error = ""
+        GLib.idle_add(self._show_devices, devices, error)
+    def _show_devices(self, devices, error):
+        self.devices = devices
+        self.device_list.set_model(Gtk.StringList.new([d.name for d in devices] or ["Телевизоры не найдены"]))
+        self.selected = devices[0] if devices else None
+        self.device_list.set_selected(0)
+        self.device_list.connect("notify::selected", self._selection_changed)
+        self.status.set_text(("Найдено устройств: %d" % len(devices)) if devices else ("Не найдено. Проверь сеть и firewall. " + error))
+        return GLib.SOURCE_REMOVE
+    def _selection_changed(self, *_):
+        i = self.device_list.get_selected()
+        self.selected = self.devices[i] if i < len(self.devices) else None
+    def command(self, action, args=None, service=AVT):
+        r = self.selected
+        if not r: self.feedback.set_text("Сначала найди телевизор."); return
+        self.feedback.set_text("Отправляю команду: " + action)
+        def work():
+            try:
+                soap(r, service, action, {"InstanceID": "0", **(args or {})})
+                msg = "Команда отправлена: " + action
+            except Exception as e: msg = "Ошибка DLNA: " + str(e)
+            GLib.idle_add(self.feedback.set_text, msg)
+        self.pool.submit(work)
+    def transport(self, _b, action):
+        self.command(action, {"Speed": "1"} if action == "Play" else {})
+    def play_url(self, *_):
+        uri = self.url.get_text().strip()
+        if not uri.startswith(("http://", "https://")):
+            self.feedback.set_text("Укажи прямой HTTP(S)-адрес медиафайла."); return
+        self.command("SetAVTransportURI", {"CurrentURI": uri, "CurrentURIMetaData": ""})
+        def play_later():
+            time.sleep(.6)
+            if self.selected:
+                try: soap(self.selected, AVT, "Play", {"InstanceID": "0", "Speed": "1"})
+                except Exception as e: GLib.idle_add(self.feedback.set_text, "Ошибка запуска: " + str(e))
+        self.pool.submit(play_later)
+    def volume(self, _b, delta):
+        r = self.selected
+        if not r or not r.control_rc:
+            self.feedback.set_text("Устройство не поддерживает UPnP RenderingControl."); return
+        def work():
+            try:
+                result = ET.fromstring(soap(r, RC, "GetVolume", {"InstanceID": "0", "Channel": "Master"}))
+                current = next((int(x.text) for x in result.iter() if x.tag.endswith("CurrentVolume")), 20)
+                value = max(0, min(100, current + delta))
+                soap(r, RC, "SetVolume", {"InstanceID": "0", "Channel": "Master", "DesiredVolume": value})
+                msg = "Громкость: %d%%" % value
+            except Exception as e: msg = "Регулировка громкости не поддерживается: " + str(e)
+            GLib.idle_add(self.feedback.set_text, msg)
+        self.pool.submit(work)
+
+if __name__ == "__main__":
+    App().run()
