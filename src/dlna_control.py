@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """DLNA Control — GTK4 remote for UPnP/DLNA media renderers."""
-import concurrent.futures, re, socket, subprocess, threading, time, urllib.request, xml.etree.ElementTree as ET
+import concurrent.futures, json, os, re, signal, socket, subprocess, sys, threading, time, urllib.request, xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from urllib.parse import urljoin
+from pathlib import Path
 import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, GLib
@@ -13,6 +14,9 @@ RC = "urn:schemas-upnp-org:service:RenderingControl:1"
 SSDP = ('M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n'
         'MAN: "ssdp:discover"\r\nMX: 2\r\n'
         'ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n')
+CONFIG_DIR = Path.home() / ".config" / "dlna-control"
+CONFIG_FILE = CONFIG_DIR / "settings.json"
+AUTOSTART_FILE = Path.home() / ".config" / "autostart" / "com.bieskholodov.DLNAControl.desktop"
 NS = {"d": "urn:schemas-upnp-org:device-1-0"}
 
 @dataclass
@@ -84,12 +88,17 @@ class App(Gtk.Application):
         self.sync_stop = threading.Event()
         self.sync_process = None
         self.sync_thread = None
+        self.settings = self._load_settings()
+        self.tray_process = None
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=3)
     def do_activate(self):
         if getattr(self, "window", None):
             self.window.present(); return
         self.window = Gtk.ApplicationWindow(application=self, title="DLNA Control")
-        self.window.set_default_size(520, 420)
+        self.window.set_default_size(520, 460)
+        self.window.connect("close-request", self._hide_window)
+        signal.signal(signal.SIGUSR1, lambda *_: GLib.idle_add(self.window.present))
+        signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(self.quit))
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         box.set_margin_top(18); box.set_margin_bottom(18); box.set_margin_start(18); box.set_margin_end(18)
         self.window.set_child(box)
@@ -113,11 +122,63 @@ class App(Gtk.Application):
         for label, delta in [("−", -5), ("+", 5)]:
             b = Gtk.Button(label=label); b.connect("clicked", self.volume, delta); vol.append(b)
         self.sync_toggle = Gtk.CheckButton(label="Синхронизация громкости ноутбука с ТВ")
-        self.sync_toggle.set_active(False)
+        self.sync_toggle.set_active(bool(self.settings.get("volume_sync", False)))
         self.sync_toggle.connect("toggled", self.toggle_volume_sync)
         box.append(self.sync_toggle)
+        self.autostart_toggle = Gtk.CheckButton(label="Запускать при входе в систему")
+        self.autostart_toggle.set_active(bool(self.settings.get("autostart", True)))
+        self.autostart_toggle.connect("toggled", self.toggle_autostart)
+        box.append(self.autostart_toggle)
         self.feedback = Gtk.Label(label="Выбери телевизор и нажми поиск.", xalign=0); self.feedback.set_wrap(True); box.append(self.feedback)
         self.window.present()
+        self._apply_autostart(self.autostart_toggle.get_active())
+        self._start_tray()
+        if self.settings.get("selected_udn"):
+            self.scan()
+    def _load_settings(self):
+        try:
+            return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {"volume_sync": False, "autostart": True, "selected_udn": ""}
+    def _save_settings(self):
+        try:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            CONFIG_FILE.write_text(json.dumps(self.settings, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+    def _apply_autostart(self, enabled):
+        try:
+            if enabled:
+                AUTOSTART_FILE.parent.mkdir(parents=True, exist_ok=True)
+                AUTOSTART_FILE.write_text("[Desktop Entry]\nType=Application\nName=DLNA Control\nExec=dlna-control --background\nIcon=com.bieskholodov.DLNAControl\nTerminal=false\nX-GNOME-Autostart-enabled=true\n", encoding="utf-8")
+            else:
+                AUTOSTART_FILE.unlink(missing_ok=True)
+            self.settings["autostart"] = enabled
+            self._save_settings()
+        except OSError as e:
+            self.feedback.set_text("Не удалось сохранить автозапуск: " + str(e))
+    def toggle_autostart(self, button):
+        self._apply_autostart(button.get_active())
+    def _hide_window(self, *_):
+        self.window.set_visible(False)
+        return True
+    def _start_tray(self):
+        helper = Path("/usr/lib/dlna-control/tray.py")
+        if not helper.exists():
+            helper = Path(__file__).resolve().parent / "tray.py"
+        try:
+            self.tray_process = subprocess.Popen([sys.executable, str(helper), str(os.getpid())],
+                                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            self.feedback.set_text("Не удалось запустить значок в трее.")
+    def do_shutdown(self):
+        self.sync_stop.set()
+        if self.tray_process:
+            try: self.tray_process.terminate()
+            except Exception: pass
+        self._save_settings()
+        Gtk.Application.do_shutdown(self)
+    def scan
     def scan(self, *_):
         self.status.set_text("Поиск DLNA-устройств…")
         self.pool.submit(self._scan_worker)
@@ -129,13 +190,21 @@ class App(Gtk.Application):
     def _show_devices(self, devices, error):
         self.devices = devices
         self.device_list.set_model(Gtk.StringList.new([d.name for d in devices] or ["Телевизоры не найдены"]))
-        self.selected = devices[0] if devices else None
-        self.device_list.set_selected(0)
+        wanted = self.settings.get("selected_udn", "")
+        index = next((i for i, d in enumerate(devices) if d.udn == wanted), 0)
+        self.selected = devices[index] if devices else None
+        self.device_list.set_selected(index if devices else 0)
+        if self.selected:
+            self.settings["selected_udn"] = self.selected.udn
+            self._save_settings()
         self.status.set_text(("Найдено устройств: %d" % len(devices)) if devices else ("Не найдено. Проверь сеть и firewall. " + error))
         return GLib.SOURCE_REMOVE
     def _selection_changed(self, *_):
         i = self.device_list.get_selected()
         self.selected = self.devices[i] if i < len(self.devices) else None
+        if self.selected:
+            self.settings["selected_udn"] = self.selected.udn
+            self._save_settings()
     def command(self, action, args=None, service=AVT):
         r = self.selected
         if not r: self.feedback.set_text("Сначала найди телевизор."); return
@@ -162,6 +231,8 @@ class App(Gtk.Application):
         self.pool.submit(play_later)
     def toggle_volume_sync(self, button):
         self.volume_sync = button.get_active()
+        self.settings["volume_sync"] = self.volume_sync
+        self._save_settings()
         if self.volume_sync:
             if not self.selected or not self.selected.control_rc:
                 self.volume_sync = False
