@@ -14,7 +14,7 @@ Build the Debian package:
 
     sudo apt install dpkg-dev
     bash packaging/build-deb.sh
-    sudo apt install ./dist/dlna-control_1.0.0_all.deb
+    sudo apt install ./dist/dlna-control_1.1.0_all.deb
 
 The TV and computer should be on the same LAN. Guest Wi-Fi isolation/firewall rules may block SSDP. URL playback requires a direct media URL accessible to the television; local files are not uploaded by this remote. Volume synchronization uses `pactl` (works with PulseAudio or PipeWire's PulseAudio compatibility layer). It only sends volume/mute commands to the selected TV; it does not transmit laptop audio. Some TVs do not expose volume/mute over DLNA, in which case synchronization is unavailable. Commands vary by TV model.
 
