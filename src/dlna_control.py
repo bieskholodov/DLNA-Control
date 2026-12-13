@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """DLNA Control — GTK4 remote for UPnP/DLNA media renderers."""
-import concurrent.futures, socket, time, urllib.request, xml.etree.ElementTree as ET
+import concurrent.futures, re, socket, subprocess, threading, time, urllib.request, xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from urllib.parse import urljoin
 import gi
@@ -80,6 +80,9 @@ class App(Gtk.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID)
         self.devices, self.selected = [], None
+        self.volume_sync = False
+        self.sync_stop = threading.Event()
+        self.sync_thread = None
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=3)
     def do_activate(self):
         if getattr(self, "window", None):
@@ -107,6 +110,10 @@ class App(Gtk.Application):
         vol.append(Gtk.Label(label="Громкость"))
         for label, delta in [("−", -5), ("+", 5)]:
             b = Gtk.Button(label=label); b.connect("clicked", self.volume, delta); vol.append(b)
+        self.sync_toggle = Gtk.CheckButton(label="Синхронизация громкости ноутбука с ТВ")
+        self.sync_toggle.set_active(False)
+        self.sync_toggle.connect("toggled", self.toggle_volume_sync)
+        box.append(self.sync_toggle)
         self.feedback = Gtk.Label(label="Выбери телевизор и нажми поиск.", xalign=0); self.feedback.set_wrap(True); box.append(self.feedback)
         self.window.present()
     def scan(self, *_):
@@ -152,6 +159,83 @@ class App(Gtk.Application):
                 try: soap(self.selected, AVT, "Play", {"InstanceID": "0", "Speed": "1"})
                 except Exception as e: GLib.idle_add(self.feedback.set_text, "Ошибка запуска: " + str(e))
         self.pool.submit(play_later)
+    def toggle_volume_sync(self, button):
+        self.volume_sync = button.get_active()
+        if self.volume_sync:
+            if not self.selected or not self.selected.control_rc:
+                self.volume_sync = False
+                button.set_active(False)
+                self.feedback.set_text("Выбери телевизор с поддержкой UPnP RenderingControl.")
+                return
+            self.sync_stop.clear()
+            self.sync_thread = threading.Thread(target=self._watch_system_volume, daemon=True)
+            self.sync_thread.start()
+            self.feedback.set_text("Синхронизация включена.")
+        else:
+            self.sync_stop.set()
+            self.feedback.set_text("Синхронизация громкости выключена.")
+
+    def _watch_system_volume(self):
+        try:
+            proc = subprocess.Popen(
+                ["pactl", "subscribe"], stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True, bufsize=1
+            )
+        except (FileNotFoundError, OSError):
+            GLib.idle_add(self.feedback.set_text, "Не найден pactl. Установи пакет pulseaudio-utils.")
+            GLib.idle_add(self.sync_toggle.set_active, False)
+            return
+        try:
+            self._sync_volume_once()
+            while not self.sync_stop.is_set():
+                line = proc.stdout.readline()
+                if not line:
+                    if proc.poll() is not None:
+                        break
+                    continue
+                if " on sink " in line and self.volume_sync:
+                    time.sleep(0.15)
+                    self._sync_volume_once()
+        finally:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    def _sync_volume_once(self):
+        renderer = self.selected
+        if not self.volume_sync or not renderer or not renderer.control_rc:
+            return
+        try:
+            vol_text = subprocess.check_output(
+                ["pactl", "get-sink-volume", "@DEFAULT_SINK@"],
+                text=True, stderr=subprocess.DEVNULL, timeout=2
+            )
+            match = re.search(r"/\s*(\d+)%", vol_text)
+            if not match:
+                raise RuntimeError("не удалось прочитать системную громкость")
+            percent = max(0, min(100, int(match.group(1))))
+            mute_text = subprocess.check_output(
+                ["pactl", "get-sink-mute", "@DEFAULT_SINK@"],
+                text=True, stderr=subprocess.DEVNULL, timeout=2
+            ).lower()
+            muted = "yes" in mute_text
+            soap(renderer, RC, "SetVolume", {
+                "InstanceID": "0", "Channel": "Master",
+                "DesiredVolume": str(percent)
+            })
+            try:
+                soap(renderer, RC, "SetMute", {
+                    "InstanceID": "0", "Channel": "Master",
+                    "DesiredMute": "1" if muted else "0"
+                })
+            except Exception:
+                pass
+            GLib.idle_add(self.feedback.set_text,
+                          "Синхронизация: %d%%%s" % (percent, " · звук выключен" if muted else ""))
+        except Exception as e:
+            GLib.idle_add(self.feedback.set_text, "Не удалось синхронизировать громкость: " + str(e))
+
     def volume(self, _b, delta):
         r = self.selected
         if not r or not r.control_rc:
