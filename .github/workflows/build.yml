@@ -15,7 +15,7 @@ jobs:
       - name: Install build tools
         run: sudo apt-get update && sudo apt-get install -y dpkg-dev python3
       - name: Syntax check
-        run: python3 -m py_compile src/dlna_control.py
+        run: python3 -m py_compile src/dlna_control.py src/tray.py
       - name: Build Debian package
         run: bash packaging/build-deb.sh
       - uses: actions/upload-artifact@v4
