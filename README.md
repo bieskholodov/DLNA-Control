@@ -1,13 +1,13 @@
 DLNA Control
 ============
 
-Standalone GTK 4 DLNA remote for Debian. It discovers UPnP/DLNA media renderers on the local network, sends play/pause/stop commands, attempts previous-track control, sends a direct HTTP(S) media URL, and adjusts volume when the TV supports UPnP RenderingControl. The optional “Синхронизация громкости ноутбука с ТВ” checkbox mirrors the Debian system output volume and mute state to a compatible TV while enabled.
+Standalone GTK 4 DLNA remote for Debian. It discovers UPnP/DLNA media renderers on the local network, sends play/pause/stop commands, attempts previous-track control, sends a direct HTTP(S) media URL, and adjusts volume when the TV supports UPnP RenderingControl. The optional “Синхронизация громкости ноутбука с ТВ” checkbox mirrors the Debian system output volume and mute state to a compatible TV while enabled. The app has a tray icon with Open and Exit actions, hides to the tray when the window is closed, remembers the selected TV and sync preference, and enables login autostart by default (toggle it in the window).
 
 Requirements: Debian with Python 3, python3-gi and gir1.2-gtk-4.0.
 
 Run from source:
 
-    sudo apt install python3 python3-gi gir1.2-gtk-4.0 pulseaudio-utils
+    sudo apt install python3 python3-gi gir1.2-gtk-4.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 pulseaudio-utils
     python3 src/dlna_control.py
 
 Build the Debian package:
