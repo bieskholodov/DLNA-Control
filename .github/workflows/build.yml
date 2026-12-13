@@ -1,0 +1,29 @@
+name: Build Debian package
+on:
+  push:
+    tags: ["v*"]
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev python3
+      - name: Syntax check
+        run: python3 -m py_compile src/dlna_control.py
+      - name: Build Debian package
+        run: bash packaging/build-deb.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dlna-control-deb
+          path: dist/*.deb
+      - name: Publish release asset
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.deb
