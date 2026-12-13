@@ -180,7 +180,6 @@ class App(Gtk.Application):
             except Exception: pass
         self._save_settings()
         Gtk.Application.do_shutdown(self)
-    def scan
     def scan(self, *_):
         self.status.set_text("Поиск DLNA-устройств…")
         self.pool.submit(self._scan_worker)
