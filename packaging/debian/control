@@ -1,0 +1,10 @@
+Package: dlna-control
+Version: 1.0.0
+Section: net
+Priority: optional
+Architecture: all
+Maintainer: DLNA Control contributors
+Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0
+Description: GTK remote control for DLNA media renderers
+ Discover UPnP/DLNA media renderers on the local network and send playback,
+ pause, stop, URL and volume commands to compatible televisions.
