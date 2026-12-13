@@ -82,6 +82,7 @@ class App(Gtk.Application):
         self.devices, self.selected = [], None
         self.volume_sync = False
         self.sync_stop = threading.Event()
+        self.sync_process = None
         self.sync_thread = None
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=3)
     def do_activate(self):
@@ -96,6 +97,7 @@ class App(Gtk.Application):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8); box.append(row)
         self.device_list = Gtk.DropDown.new_from_strings(["Нажми «Найти телевизоры»"])
         self.device_list.set_hexpand(True); row.append(self.device_list)
+        self.device_list.connect("notify::selected", self._selection_changed)
         scan = Gtk.Button(label="Найти телевизоры"); scan.connect("clicked", self.scan); row.append(scan)
         self.status = Gtk.Label(label="Компьютер и телевизор должны быть в одной локальной сети.", xalign=0)
         self.status.set_wrap(True); box.append(self.status)
@@ -129,7 +131,6 @@ class App(Gtk.Application):
         self.device_list.set_model(Gtk.StringList.new([d.name for d in devices] or ["Телевизоры не найдены"]))
         self.selected = devices[0] if devices else None
         self.device_list.set_selected(0)
-        self.device_list.connect("notify::selected", self._selection_changed)
         self.status.set_text(("Найдено устройств: %d" % len(devices)) if devices else ("Не найдено. Проверь сеть и firewall. " + error))
         return GLib.SOURCE_REMOVE
     def _selection_changed(self, *_):
@@ -173,6 +174,9 @@ class App(Gtk.Application):
             self.feedback.set_text("Синхронизация включена.")
         else:
             self.sync_stop.set()
+            if self.sync_process:
+                try: self.sync_process.terminate()
+                except Exception: pass
             self.feedback.set_text("Синхронизация громкости выключена.")
 
     def _watch_system_volume(self):
@@ -185,6 +189,7 @@ class App(Gtk.Application):
             GLib.idle_add(self.feedback.set_text, "Не найден pactl. Установи пакет pulseaudio-utils.")
             GLib.idle_add(self.sync_toggle.set_active, False)
             return
+        self.sync_process = proc
         try:
             self._sync_volume_once()
             while not self.sync_stop.is_set():
