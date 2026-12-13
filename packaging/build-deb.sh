@@ -8,6 +8,7 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/bin" "$STAGE/usr/lib/dlna-control" "$STAGE/usr/share/applications" "$STAGE/usr/share/icons/hicolor/scalable/apps" "$OUT"
 rm -f "$OUT"/*.deb
 install -m 0644 "$ROOT/src/dlna_control.py" "$STAGE/usr/lib/dlna-control/dlna_control.py"
+install -m 0644 "$ROOT/src/tray.py" "$STAGE/usr/lib/dlna-control/tray.py"
 cat > "$STAGE/usr/bin/dlna-control" <<'LAUNCHER'
 #!/bin/sh
 exec /usr/bin/python3 /usr/lib/dlna-control/dlna_control.py "$@"
