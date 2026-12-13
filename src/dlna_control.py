@@ -122,7 +122,7 @@ class App(Gtk.Application):
         for label, delta in [("−", -5), ("+", 5)]:
             b = Gtk.Button(label=label); b.connect("clicked", self.volume, delta); vol.append(b)
         self.sync_toggle = Gtk.CheckButton(label="Синхронизация громкости ноутбука с ТВ")
-        self.sync_toggle.set_active(bool(self.settings.get("volume_sync", False)))
+        self.sync_toggle.set_active(False)
         self.sync_toggle.connect("toggled", self.toggle_volume_sync)
         box.append(self.sync_toggle)
         self.autostart_toggle = Gtk.CheckButton(label="Запускать при входе в систему")
@@ -133,6 +133,8 @@ class App(Gtk.Application):
         self.window.present()
         self._apply_autostart(self.autostart_toggle.get_active())
         self._start_tray()
+        if START_HIDDEN:
+            self.window.set_visible(False)
         if self.settings.get("selected_udn"):
             self.scan()
     def _load_settings(self):
@@ -197,6 +199,8 @@ class App(Gtk.Application):
         if self.selected:
             self.settings["selected_udn"] = self.selected.udn
             self._save_settings()
+            if self.settings.get("volume_sync") and not self.volume_sync:
+                self.sync_toggle.set_active(True)
         self.status.set_text(("Найдено устройств: %d" % len(devices)) if devices else ("Не найдено. Проверь сеть и firewall. " + error))
         return GLib.SOURCE_REMOVE
     def _selection_changed(self, *_):
@@ -326,6 +330,10 @@ class App(Gtk.Application):
             except Exception as e: msg = "Регулировка громкости не поддерживается: " + str(e)
             GLib.idle_add(self.feedback.set_text, msg)
         self.pool.submit(work)
+
+START_HIDDEN = "--background" in sys.argv
+if START_HIDDEN:
+    sys.argv.remove("--background")
 
 if __name__ == "__main__":
     App().run()
